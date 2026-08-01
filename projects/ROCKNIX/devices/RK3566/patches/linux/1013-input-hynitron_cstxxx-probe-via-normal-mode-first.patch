@@ -1,0 +1,65 @@
+From: tyusha <tyusha@local>
+Subject: [PATCH] input: touchscreen: hynitron_cstxxx: probe via normal mode first
+
+Prefer normal-mode firmware_info after reset; fall back to bootloader
+enter only if identification fails. Avoids leaving CST3xx panels that
+never enter program mode returning zero checkcodes.
+
+Also print checkcode in hex.
+
+---
+ drivers/input/touchscreen/hynitron_cstxxx.c | 30 +++++++++++++++++++++++-----
+ 1 file changed, 25 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/input/touchscreen/hynitron_cstxxx.c b/drivers/input/touchscreen/hynitron_cstxxx.c
+--- a/drivers/input/touchscreen/hynitron_cstxxx.c
++++ b/drivers/input/touchscreen/hynitron_cstxxx.c
+@@ -174,7 +174,7 @@
+ 
+ 	tmp = get_unaligned_le32(buf);
+ 	if ((tmp & 0xffff0000) != ts_data->chip->ic_chkcode) {
+-		dev_err(&client->dev, "%s ic mismatch, chkcode is %u\n",
++		dev_err(&client->dev, "%s ic mismatch, chkcode is 0x%08x\n",
+ 			__func__, tmp);
+ 		return -ENODEV;
+ 	}
+@@ -436,18 +436,33 @@
+ 
+ 	hyn_reset_proc(client, 60);
+ 
+-	err = ts_data->chip->bootloader_enter(client);
++	/*
++	 * Prefer normal-mode identification (firmware already running).
++	 * Some CST3xx panels never enter bootloader/program mode; hammering
++	 * bootloader_enter first leaves them returning zeros on I2C reads.
++	 */
++	err = ts_data->chip->firmware_info(client);
+ 	if (err < 0)
+-		return err;
++		dev_dbg(&client->dev,
++			"normal-mode firmware_info failed (%d), trying bootloader\n",
++			err);
++
++	if (err < 0) {
++		err = ts_data->chip->bootloader_enter(client);
++		if (err < 0)
++			return err;
++
++		hyn_reset_proc(client, 60);
++
++		err = ts_data->chip->firmware_info(client);
++		if (err < 0)
++			return err;
++	}
+ 
+ 	err = ts_data->chip->init_input(client);
+ 	if (err < 0)
+ 		return err;
+ 
+-	err = ts_data->chip->firmware_info(client);
+-	if (err < 0)
+-		return err;
+-
+ 	err = devm_request_threaded_irq(&client->dev, client->irq,
+ 					NULL, hyn_interrupt_handler,
+ 					IRQF_ONESHOT,
